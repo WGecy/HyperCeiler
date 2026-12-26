@@ -32,7 +32,6 @@ import com.sevtinge.hyperceiler.common.utils.PrefsBridge;
 import com.sevtinge.hyperceiler.libhook.appbase.input.InputMethodClassLoaderDispatcher;
 import com.sevtinge.hyperceiler.libhook.appbase.input.InputMethodConfig;
 import com.sevtinge.hyperceiler.libhook.base.BaseLoad;
-import com.sevtinge.hyperceiler.libhook.rules.various.MusicHooks;
 import com.sevtinge.hyperceiler.libhook.rules.various.clipboard.BaiduClipboard;
 import com.sevtinge.hyperceiler.libhook.rules.various.clipboard.SoGouClipboard;
 import com.sevtinge.hyperceiler.libhook.rules.various.clipboard.UnlockIme;
@@ -78,9 +77,6 @@ public class VariousThirdApps extends BaseLoad {
             || PrefsBridge.getBoolean("add_clipboard_clear");
         boolean needClipboardHook = PrefsBridge.getBoolean("sogou_xiaomi_clipboard")
             && (isSogouPackage(mPackageName) || isBaiduPackage(mPackageName));
-        boolean needMusicHook = PrefsBridge.getBoolean("system_ui_statusbar_music_switch")
-            && PrefsBridge.getBoolean("system_ui_statusbar_music_show_app");
-
         boolean knownInputMethod = isKnownInputMethodPackage(mPackageName);
 
         // 已选输入法、已知输入法（含搜狗/百度/讯飞/Gboard/微信输入法等）以及搜狗/百度剪贴板规则，
@@ -88,8 +84,7 @@ public class VariousThirdApps extends BaseLoad {
         boolean isInputMethod = selectedInputMethod
             || needClipboardHook
             || (needSharedImeHooks && knownInputMethod)
-            || ((needSharedImeHooks || needMusicHook)
-                && isEnabledInputMethodPackage(mPackageName));
+            || (needSharedImeHooks && isEnabledInputMethodPackage(mPackageName));
 
         if (isInputMethod) {
             if (selectedInputMethod) {
@@ -122,7 +117,6 @@ public class VariousThirdApps extends BaseLoad {
             return;
         }
 
-        initHook(MusicHooks.INSTANCE, needMusicHook);
     }
 
     private void initInputMethodHooks() {
@@ -141,9 +135,6 @@ public class VariousThirdApps extends BaseLoad {
         initHook(new BaiduClipboard(), enableClipboardHook && isBaiduPackage(mPackageName));
     }
 
-    private void initMusicHooks() {
-        initHook(MusicHooks.INSTANCE, PrefsBridge.getBoolean("system_ui_statusbar_music_switch") && PrefsBridge.getBoolean("system_ui_statusbar_music_show_app"));
-    }
     private Set<String> getEnabledInputMethodPackages(Context context) {
         try {
             if (context == null) {

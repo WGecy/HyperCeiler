@@ -72,6 +72,7 @@ include(
     "app",
     // ":library:hook",
     ":library:libhook",
+    ":library:hyperlyric",
     // ":library:xposed-api-101",
     ":library:core",
     ":library:provision",

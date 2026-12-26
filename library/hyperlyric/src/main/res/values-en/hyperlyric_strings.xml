@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="amll_author_credit_format">Lyrics by %1$s</string>
+    <string name="amll_author_credit_separator">, </string>
+    <string name="amll_author_credit_powered_by">Powered by AMLL TTML DB</string>
+</resources>

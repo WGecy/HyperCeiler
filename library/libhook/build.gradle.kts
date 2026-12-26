@@ -80,6 +80,7 @@ dependencies {
     api(libs.gson)
     api(libs.hyperfocusapi)
     api(libs.superlyricapi)
+    implementation(projects.library.hyperlyric)
     api(libs.lunarcalendar)
 
     api(projects.library.processor)

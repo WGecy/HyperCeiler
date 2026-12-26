@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="amll_author_credit_format">歌词作者：%1$s</string>
+    <string name="amll_author_credit_separator">，</string>
+    <string name="amll_author_credit_powered_by">由 AMLL TTML DB 强力驱动</string>
+</resources>

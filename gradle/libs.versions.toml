@@ -32,7 +32,11 @@ gson = "2.14.0"
 hyperfocusapi = "2.0"
 appiconloader = "1.5.0"
 lunarcalendar = "latest.release"
-superLyricApi = "3.7"
+superLyricApi = "4.0"
+lyricon = "0.1.85"
+kotlinxCoroutines = "1.9.0"
+kotlinxSerializationJson = "1.6.3"
+interpolator = "1.0.0"
 
 [libraries]
 libsu-service = { module = "com.github.topjohnwu.libsu:service", version.ref = "libsu" }
@@ -84,11 +88,17 @@ gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
 hyperfocusapi = { module = "com.github.ghhccghk:HyperFocusApi", version.ref = "hyperfocusapi" }
 lunarcalendar = { module = "com.xhinliang:LunarCalendar", version.ref = "lunarcalendar" }
 superlyricapi = { module = "com.github.HChenX:SuperLyricApi", version.ref = "superLyricApi" }
+interpolator = { module = "androidx.interpolator:interpolator", version.ref = "interpolator" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+lyricon-central = { module = "io.github.proify.lyricon:central", version.ref = "lyricon" }
+lyricon-subscriber = { module = "io.github.proify.lyricon:subscriber", version.ref = "lyricon" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 lsparanoid = { id = "org.lsposed.lsparanoid", version.ref = "lsparanoid" }
 
 [bundles]

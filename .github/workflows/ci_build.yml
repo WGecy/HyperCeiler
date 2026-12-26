@@ -38,7 +38,7 @@ jobs:
           && !contains(github.event.head_commit.message, 'app: update version')
         )
       )
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     name: Build App
     permissions:
       contents: read
@@ -76,6 +76,9 @@ jobs:
       - name: Build with Gradle (Canary)
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/os4_ui_test')
         shell: bash
+        env:
+          GIT_ACTOR: ${{ secrets.GIT_ACTOR || github.actor }}
+          GIT_TOKEN: ${{ secrets.GIT_TOKEN || github.token }}
         run: |
           ./gradlew assembleCanary
           echo "IS_DEBUG=false" >> $GITHUB_ENV

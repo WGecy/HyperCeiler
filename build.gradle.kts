@@ -3,5 +3,6 @@ plugins {
     alias(libs.plugins.android.library) apply false
     // Keep Kotlin 2.4.10 on the built-in Kotlin classpath for EzHookTool 1.3.0.
     alias(libs.plugins.kotlin.android) apply false
+    alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.lsparanoid) apply false
 }

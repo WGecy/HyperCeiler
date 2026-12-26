@@ -1,0 +1,295 @@
+package com.lidesheng.hyperlyric.root.source
+
+import android.app.Application
+import com.hchen.superlyricapi.LyricListener
+import com.hchen.superlyricapi.LyricView
+import com.hchen.superlyricapi.Receiver
+import com.hchen.superlyricapi.SuperLyric
+import com.hchen.superlyricapi.model.Line
+import com.hchen.superlyricapi.model.Lyric
+import com.hchen.superlyricapi.model.PlaybackState
+import com.hchen.superlyricapi.model.Stop
+import com.lidesheng.hyperlyric.common.media.MediaIdentity
+import com.lidesheng.hyperlyric.lyric.model.LyricMediaMetadata
+import com.lidesheng.hyperlyric.lyric.model.LyricWord
+import com.lidesheng.hyperlyric.lyric.model.RichLyricLine
+import com.lidesheng.hyperlyric.lyric.model.Song
+import com.lidesheng.hyperlyric.lyric.source.LyricSink
+import com.lidesheng.hyperlyric.lyric.source.LyricSource
+import com.lidesheng.hyperlyric.root.utils.HookLogger
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class SuperLyricSource : LyricSource {
+
+    override val id = "superlyric"
+    override val displayName = "SuperLyric"
+
+    private var app: Application? = null
+
+    @Volatile
+    private var activeSession: Session? = null
+
+    fun initialize(app: Application) {
+        this.app = app
+    }
+
+    override fun isAvailable(): Boolean = runCatching {
+        SuperLyric.isAvailable()
+    }.onFailure {
+        HookLogger.w(TAG, "检查 SuperLyric 服务可用性失败", it)
+    }.getOrDefault(false)
+
+    override fun start(sink: LyricSink) {
+        if (activeSession != null) stop()
+        val application = app
+        if (application == null) {
+            HookLogger.e(TAG, "start() 失败: app 为 null")
+            return
+        }
+        val session = Session(application, sink)
+        activeSession = session
+        session.start()
+    }
+
+    override fun stop() {
+        val session = activeSession ?: return
+        activeSession = null
+        session.close()
+        HookLogger.d(TAG, "SuperLyric 数据源已停止")
+    }
+
+    private inner class Session(
+        application: Application,
+        sink: LyricSink,
+    ) {
+        private val closed = AtomicBoolean(false)
+        private val registered = AtomicBoolean(false)
+        private val receivedCallback = AtomicBoolean(false)
+
+        // 仅在 arbiter 主线程串行访问，记录各发布端最近一次下发的不可变 Lyric 文档实例
+        private val lastLyrics = HashMap<String, Lyric>()
+
+        @Volatile
+        private var pendingTask: ScheduledFuture<*>? = null
+
+        private val executor: ScheduledExecutorService =
+            Executors.newSingleThreadScheduledExecutor { runnable ->
+                Thread(runnable, "HyperLyric-SuperLyric").apply { isDaemon = true }
+            }
+
+        private val arbiter = LyricSessionArbiter(
+            context = application,
+            downstream = sink,
+            sampleIntervalMs = 100L,
+            onOwnerRemoved = { key -> lastLyrics.remove(key) }
+        )
+
+        private val listener = object : LyricListener {
+            override fun onLyric(view: LyricView) {
+                if (!isActive()) return
+                receivedCallback.set(true)
+                val publisher = view.publisher?.takeIf { it.isNotBlank() } ?: "unknown"
+                HookLogger.d(
+                    TAG,
+                    "onLyric: publisher=$publisher, id=${view.lyric.id}, title=${view.lyric.title}, " +
+                        "lines=${view.lyric.lineCount}, index=${view.index}, state=${view.state}"
+                )
+                arbiter.update(publisher, publisher) {
+                    applyLyricView(publisher, view)
+                }
+            }
+
+            override fun onStop(stop: Stop) {
+                if (!isActive()) return
+                receivedCallback.set(true)
+                val publisher = stop.publisher?.takeIf { it.isNotBlank() }
+                HookLogger.d(TAG, "onStop: publisher=${publisher ?: "<all>"}, reason=${stop.reason}")
+                if (publisher != null) {
+                    arbiter.update(publisher, publisher) {
+                        lastLyrics.remove(publisher)
+                        onPlaybackStateChanged(isPlaying = false, playbackSpeed = 0f, isActive = false)
+                    }
+                } else {
+                    arbiter.execute {
+                        lastLyrics.clear()
+                        arbiter.clear()
+                    }
+                }
+            }
+        }
+
+        fun isActive(): Boolean = activeSession === this && !closed.get()
+
+        fun start() {
+            arbiter.start()
+            scheduleRegister(attempt = 0, delayMs = 0L)
+        }
+
+        fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            pendingTask?.cancel(false)
+            pendingTask = null
+            if (registered.compareAndSet(true, false)) {
+                runCatching { SuperLyric.receiver().unregister(listener) }
+                    .onFailure { HookLogger.w(TAG, "注销 SuperLyric 接收端失败", it) }
+            }
+            executor.shutdownNow()
+            arbiter.close()
+        }
+
+        private fun scheduleRegister(attempt: Int, delayMs: Long) {
+            if (!isActive()) return
+            runCatching {
+                pendingTask = executor.schedule(
+                    { tryRegister(attempt) },
+                    delayMs,
+                    TimeUnit.MILLISECONDS
+                )
+            }.onFailure {
+                if (isActive()) HookLogger.w(TAG, "调度 SuperLyric 注册任务失败", it)
+            }
+        }
+
+        private fun tryRegister(attempt: Int) {
+            pendingTask = null
+            if (!isActive()) return
+
+            val result = try {
+                SuperLyric.receiver().register(listener)
+            } catch (t: Throwable) {
+                if (attempt == 0) HookLogger.w(TAG, "SuperLyric 注册调用异常，等待重试", t)
+                retryOrGiveUp(attempt, result = null)
+                return
+            }
+
+            when (result) {
+                Receiver.RegisterResult.OK -> {
+                    if (!isActive()) {
+                        runCatching { SuperLyric.receiver().unregister(listener) }
+                            .onFailure { HookLogger.w(TAG, "会话已关闭，补注销接收端失败", it) }
+                        return
+                    }
+                    registered.set(true)
+                    val apiVersion = runCatching { SuperLyric.serverApiVersion() }.getOrDefault(0)
+                    HookLogger.i(TAG, "SuperLyric 注册成功: apiVersion=$apiVersion, attempt=$attempt")
+                    scheduleLatestFallback(apiVersion)
+                }
+
+                Receiver.RegisterResult.SERVICE_UNAVAILABLE -> {
+                    if (attempt == 0) {
+                        HookLogger.w(TAG, "SuperLyric 服务暂不可用，等待重试: result=SERVICE_UNAVAILABLE")
+                    }
+                    retryOrGiveUp(attempt, result)
+                }
+
+                Receiver.RegisterResult.REJECTED,
+                Receiver.RegisterResult.REJECTED_QUOTA -> {
+                    HookLogger.e(TAG, "SuperLyric 接收端注册被拒绝: result=$result，停止重试")
+                }
+            }
+        }
+
+        private fun retryOrGiveUp(attempt: Int, result: Receiver.RegisterResult?) {
+            val delayMs = RETRY_DELAYS_MS.getOrNull(attempt)
+            if (delayMs != null) {
+                scheduleRegister(attempt + 1, delayMs)
+            } else {
+                HookLogger.e(TAG, "SuperLyric 接收端注册失败（重试耗尽）: result=$result")
+            }
+        }
+
+        private fun scheduleLatestFallback(apiVersion: Int) {
+            if (!isActive() || receivedCallback.get()) return
+            // v4 服务端注册时会自动推一帧 FULL；仅在短时间内未收到任何回调时补拉 latest()，
+            // Legacy 3.x (apiVersion == 0) 则立即补拉。
+            val delayMs = if (apiVersion > 0) V4_LATEST_FALLBACK_DELAY_MS else 0L
+            runCatching {
+                pendingTask = executor.schedule(
+                    {
+                        pendingTask = null
+                        if (!isActive() || receivedCallback.get()) return@schedule
+                        val latest = runCatching { SuperLyric.receiver().latest() }
+                            .onFailure { HookLogger.w(TAG, "拉取 latest() 失败", it) }
+                            .getOrNull()
+                        if (latest != null && isActive() && !receivedCallback.get()) {
+                            HookLogger.d(TAG, "通过 latest() 补拉初始歌词: title=${latest.lyric.title}")
+                            listener.onLyric(latest)
+                        }
+                    },
+                    delayMs,
+                    TimeUnit.MILLISECONDS
+                )
+            }.onFailure {
+                if (isActive()) HookLogger.w(TAG, "调度 latest() 补拉失败", it)
+            }
+        }
+
+        private fun LyricSink.applyLyricView(publisher: String, view: LyricView) {
+            val lyric = view.lyric
+            val songId = lyric.id.takeIf { it.isNotBlank() }
+            onSourceStateChanged(true, MediaIdentity(packageName = publisher, songId = songId))
+
+            // SuperLyricApi 的 LyricCache 在 STATE 帧间复用同一 Lyric 实例；仅文档变更时重转 Song
+            if (lastLyrics[publisher] !== lyric) {
+                lastLyrics[publisher] = lyric
+                val title = lyric.title.takeIf { it.isNotBlank() }
+                val artist = lyric.artist.takeIf { it.isNotBlank() }
+                val album = lyric.album.takeIf { it.isNotBlank() }
+                val duration = lyric.duration.coerceAtLeast(0L)
+
+                onSongChanged(
+                    Song(
+                        id = songId,
+                        name = title,
+                        artist = artist,
+                        album = album,
+                        duration = duration,
+                        lyrics = lyric.lines.map(::toRichLyricLine)
+                    )
+                )
+                onMetadata(
+                    LyricMediaMetadata(
+                        sourceId = id,
+                        packageName = publisher,
+                        songId = songId,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        duration = duration.takeIf { it > 0L }
+                    )
+                )
+            }
+
+            val isPlaying = view.state == null || view.state == PlaybackState.PLAYING
+            val isActive = isPlaying || view.state == PlaybackState.BUFFERING
+            val speed = if (view.speed > 0f) view.speed else 1f
+            onPlaybackStateChanged(isPlaying = isPlaying, playbackSpeed = speed, isActive = isActive)
+
+            if (view.position >= 0L) {
+                onPositionChanged(view.position, speed)
+            }
+        }
+    }
+
+    private fun toRichLyricLine(line: Line): RichLyricLine = RichLyricLine(
+        begin = line.start,
+        end = line.end,
+        text = line.text,
+        words = line.words?.map { word ->
+            LyricWord(begin = word.start, end = word.end, text = word.text)
+        },
+        translation = line.translation?.takeIf { it.isNotBlank() },
+        translationWords = null,
+        roma = line.phonetic?.takeIf { it.isNotBlank() }
+    )
+
+    companion object {
+        private const val TAG = "SuperLyricSource"
+        private const val V4_LATEST_FALLBACK_DELAY_MS = 250L
+        private val RETRY_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L)
+    }
+}

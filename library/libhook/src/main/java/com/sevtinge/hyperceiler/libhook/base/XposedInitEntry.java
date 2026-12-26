@@ -19,6 +19,7 @@
 package com.sevtinge.hyperceiler.libhook.base;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.os.Build;
 import android.text.TextUtils;
@@ -31,6 +32,8 @@ import com.sevtinge.hyperceiler.common.log.ModuleLog;
 import com.sevtinge.hyperceiler.common.log.XposedLog;
 import com.sevtinge.hyperceiler.common.utils.PrefsBridge;
 import com.sevtinge.hyperceiler.libhook.app.CorePatch.CorePatch;
+import com.lidesheng.hyperlyric.hook.HyperLyricHookEntry;
+import com.sevtinge.hyperceiler.libhook.hyperlyric.HyperLyricPrefsAdapter;
 import com.sevtinge.hyperceiler.libhook.rules.home.dock.HomeLayoutNativeEndpointOS4;
 import com.sevtinge.hyperceiler.libhook.rules.home.other.NativeHomeHooksOS4;
 import com.sevtinge.hyperceiler.libhook.rules.systemframework.others.FlagSecure;
@@ -89,11 +92,41 @@ public class XposedInitEntry extends XposedModule {
     private volatile boolean runtimeInitialized = false;
 
     @Nullable
+    private volatile HyperLyricHookEntry mHyperLyricEntry;
+    @Nullable
+    private volatile SharedPreferences mHyperLyricPrefs;
+
+    @Nullable
     private volatile PackageTarget mTarget;
 
     @Override
     public void onModuleLoaded(@NonNull ModuleLoadedParam param) {
         initModule(param);
+        if (!isHyperLyricHostProcess(processName)) return;
+        try {
+            getOrCreateHyperLyricEntry().onModuleLoaded();
+        } catch (Throwable t) {
+            HookDiagnostics.failure("hyperlyric.module", "HYPERLYRIC_INIT", t);
+            XposedLog.e(TAG, processName, "Failed to initialize HyperLyric Super Island engine", t);
+        }
+    }
+
+    private static boolean isHyperLyricHostProcess(@Nullable String name) {
+        return name != null && (name.startsWith("com.android.systemui") || name.startsWith("miui.systemui.plugin"));
+    }
+
+    private synchronized SharedPreferences getOrCreateHyperLyricPrefs() {
+        if (mHyperLyricPrefs == null) {
+            mHyperLyricPrefs = new HyperLyricPrefsAdapter();
+        }
+        return mHyperLyricPrefs;
+    }
+
+    private synchronized HyperLyricHookEntry getOrCreateHyperLyricEntry() {
+        if (mHyperLyricEntry == null) {
+            mHyperLyricEntry = new HyperLyricHookEntry(this, () -> getOrCreateHyperLyricPrefs());
+        }
+        return mHyperLyricEntry;
     }
 
     private void initModule(@NonNull ModuleLoadedParam param) {
@@ -140,10 +173,24 @@ public class XposedInitEntry extends XposedModule {
         if (!lpparam.isFirstPackage()) return;
         mTarget = PackageTarget.ofPackageReady(lpparam);
         EzXposed.initOnPackageReady(lpparam);
+        String targetPackage = lpparam.getPackageName();
+        if ("com.android.systemui".equals(targetPackage) || "miui.systemui.plugin".equals(targetPackage)) {
+            try {
+                getOrCreateHyperLyricEntry().onPackageLoaded(targetPackage, lpparam.getClassLoader());
+            } catch (Throwable t) {
+                HookDiagnostics.failure("hyperlyric.package", "HYPERLYRIC_INSTALL", t);
+                XposedLog.e(TAG, processName, "Failed to install HyperLyric Super Island hooks for " + targetPackage, t);
+            }
+        }
     }
 
     @Override
     public boolean onHotReloading(@NonNull HotReloadingParam param) {
+        HyperLyricHookEntry hyperLyric = mHyperLyricEntry;
+        if (hyperLyric != null && hyperLyric.hasHookedSystemUi()) {
+            ModuleLog.w("HyperCeiler.HotReload", "RESTART_REQUIRED: HyperLyric Super Island engine keeps SystemUI hooks bound to the current generation");
+            return false;
+        }
         // Reject before capture/cleanup or pausing the live config publisher. On OS4/SDK37,
         // even an identical APK's resource migration reproduced a later native resource crash.
         // Keep the old generation intact until normal process startup loads the new APK.
