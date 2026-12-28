@@ -37,6 +37,10 @@ internal object IslandTextHooker {
             StatusBarLyricMediaIslandHooker.hook(module, cl)
         }
 
+        installFeature("音乐应用前台显示歌词岛") {
+            IslandForegroundLyricHooker.hook(module, cl)
+        }
+
         installFeature("超级岛长按行为") {
             IslandLyricShareHooker.hook(module, cl)
         }
